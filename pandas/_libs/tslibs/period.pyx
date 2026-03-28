@@ -1330,6 +1330,8 @@ cdef str _period_strftime(int64_t value, int freq, bytes fmt, npy_datetimestruct
     return result
 
 
+@cython.wraparound(False)
+@cython.boundscheck(False)
 def period_array_strftime(
     ndarray values, int dtype_code, object na_rep, str date_format
 ):
@@ -1565,13 +1567,11 @@ def extract_ordinals(ndarray values, PeriodDtypeBase dtype) -> np.ndarray:
         # if we don't raise here, we'll segfault later!
         raise TypeError("extract_ordinals values must be object-dtype")
 
-    freqstr = dtype._freqstr
-
     for i in range(n):
         # Analogous to: p = values[i]
         p = <object>(<PyObject**>cnp.PyArray_MultiIter_DATA(mi, 1))[0]
 
-        ordinal = _extract_ordinal(p, freqstr)
+        ordinal = _extract_ordinal(p, dtype)
 
         # Analogous to: ordinals[i] = ordinal
         (<int64_t*>cnp.PyArray_MultiIter_DATA(mi, 0))[0] = ordinal
@@ -1581,7 +1581,7 @@ def extract_ordinals(ndarray values, PeriodDtypeBase dtype) -> np.ndarray:
     return ordinals
 
 
-cdef int64_t _extract_ordinal(object item, str freqstr) except? -1:
+cdef int64_t _extract_ordinal(object item, PeriodDtypeBase dtype) except? -1:
     """
     See extract_ordinals.
     """
@@ -1597,14 +1597,14 @@ cdef int64_t _extract_ordinal(object item, str freqstr) except? -1:
         try:
             ordinal = item.ordinal
 
-            if item.freqstr != freqstr:
+            if item._dtype != dtype:
                 msg = DIFFERENT_FREQ.format(cls="PeriodIndex",
-                                            own_freq=freqstr,
+                                            own_freq=dtype._freqstr,
                                             other_freq=item.freqstr)
                 raise IncompatibleFrequency(msg)
 
         except AttributeError:
-            item = Period(item, freq=freqstr)
+            item = Period(item, freq=dtype)
             if item is NaT:
                 # input may contain NaT-like string
                 ordinal = NPY_NAT
@@ -1614,7 +1614,9 @@ cdef int64_t _extract_ordinal(object item, str freqstr) except? -1:
     return ordinal
 
 
-def extract_period_unit(ndarray[object] values) -> str:
+@cython.wraparound(False)
+@cython.boundscheck(False)
+def extract_period_unit(ndarray[object] values) -> PeriodDtypeBase:
     # TODO: Change type to const object[:] when Cython supports that.
 
     cdef:
@@ -1625,7 +1627,7 @@ def extract_period_unit(ndarray[object] values) -> str:
         value = values[i]
 
         if is_period_object(value):
-            return value.freqstr
+            return (<_Period>value)._dtype
 
     raise ValueError("freq not specified and cannot be inferred")
 
@@ -1833,8 +1835,47 @@ cdef class _Period(PeriodMixin):
     # higher than np.ndarray, np.matrix, np.timedelta64
     __array_priority__ = 100
 
-    dayofweek = _Period.day_of_week
-    dayofyear = _Period.day_of_year
+    @property
+    def dayofweek(self) -> int:
+        """
+        Return day of the week.
+
+        .. deprecated:: 3.1.0
+            Use :attr:`Period.day_of_week` instead.
+        """
+        import warnings
+
+        from pandas.errors import Pandas4Warning
+        from pandas.util._exceptions import find_stack_level
+
+        warnings.warn(
+            "Period.dayofweek is deprecated and will be removed in a "
+            "future version. Use Period.day_of_week instead.",
+            Pandas4Warning,
+            stacklevel=find_stack_level(),
+        )
+        return self.day_of_week
+
+    @property
+    def dayofyear(self) -> int:
+        """
+        Return day of the year.
+
+        .. deprecated:: 3.1.0
+            Use :attr:`Period.day_of_year` instead.
+        """
+        import warnings
+
+        from pandas.errors import Pandas4Warning
+        from pandas.util._exceptions import find_stack_level
+
+        warnings.warn(
+            "Period.dayofyear is deprecated and will be removed in a "
+            "future version. Use Period.day_of_year instead.",
+            Pandas4Warning,
+            stacklevel=find_stack_level(),
+        )
+        return self.day_of_year
 
     def __cinit__(self, int64_t ordinal, PeriodDtypeBase dtype):
         self._ordinal = ordinal
@@ -2491,38 +2532,38 @@ cdef class _Period(PeriodMixin):
         See Also
         --------
         Period.dayofweek : Day of the week the period lies in.
-        Period.weekday : Alias of Period.dayofweek.
+        Period.weekday : Alias of Period.day_of_week.
         Period.day : Day of the month.
-        Period.dayofyear : Day of the year.
+        Period.day_of_year : Day of the year.
 
         Examples
         --------
         >>> per = pd.Period('2017-12-31 22:00', 'h')
-        >>> per.dayofweek
+        >>> per.day_of_week
         6
 
         For periods that span over multiple days, the day at the beginning of
         the period is returned.
 
         >>> per = pd.Period('2017-12-31 22:00', '4h')
-        >>> per.dayofweek
+        >>> per.day_of_week
         6
-        >>> per.start_time.dayofweek
+        >>> per.start_time.day_of_week
         6
 
         For periods with a frequency higher than days, the last day of the
         period is returned.
 
         >>> per = pd.Period('2018-01', 'M')
-        >>> per.dayofweek
+        >>> per.day_of_week
         2
-        >>> per.end_time.dayofweek
+        >>> per.end_time.day_of_week
         2
         """
-        # Docstring is a duplicate from dayofweek. Reusing docstrings with
+        # Docstring is a duplicate from day_of_week. Reusing docstrings with
         # Appender doesn't work for properties in Cython files, and setting
         # the __doc__ attribute is also not possible.
-        return self.dayofweek
+        return self.day_of_week
 
     @property
     def day_of_year(self) -> int:
@@ -2669,8 +2710,8 @@ cdef class _Period(PeriodMixin):
         """
         Get the total number of days of the month that this period falls on.
 
-        This value depends on the month and whether the year is a leap year.
-        This is an alias for :attr:`days_in_month`.
+        .. deprecated:: 3.1.0
+            Use :attr:`Period.days_in_month` instead.
 
         Returns
         -------
@@ -2679,14 +2720,25 @@ cdef class _Period(PeriodMixin):
         See Also
         --------
         Period.days_in_month : Return the days of the month.
-        Period.dayofyear : Return the day of the year.
+        Period.day_of_year : Return the day of the year.
 
         Examples
         --------
         >>> p = pd.Period("2018-03-11", freq='h')
-        >>> p.daysinmonth
+        >>> p.days_in_month
         31
         """
+        import warnings
+
+        from pandas.errors import Pandas4Warning
+        from pandas.util._exceptions import find_stack_level
+
+        warnings.warn(
+            "Period.daysinmonth is deprecated and will be removed in a "
+            "future version. Use Period.days_in_month instead.",
+            Pandas4Warning,
+            stacklevel=find_stack_level(),
+        )
         return self.days_in_month
 
     @property
@@ -3087,6 +3139,9 @@ class Period(_Period):
                     value = "NaT"
 
                 value = str(value)
+            elif type(value) is not str:
+                # GH#48974 np.str_ object
+                value = str(value)
             value = value.upper()
 
             freqstr = freq.rule_code if freq is not None else None
@@ -3142,7 +3197,7 @@ class Period(_Period):
             # GH#53446
             import warnings
 
-            # TODO: Enforce in 3.0 (#53511)
+            # TODO: Enforce in 4.0 (#53511)
             from pandas.util._exceptions import find_stack_level
             warnings.warn(
                 "Period with BDay freq is deprecated and will be removed "
