@@ -7914,6 +7914,7 @@ class NDFrame(PandasObject, indexing.IndexingMixin):
         inplace: bool = False,
         limit_direction: Literal["forward", "backward", "both"] | None = None,
         limit_area: Literal["inside", "outside"] | None = None,
+        limit_behavior: Literal["fill", "skip"] = "fill",
         **kwargs,
     ) -> Self:
         """
@@ -7970,6 +7971,15 @@ class NDFrame(PandasObject, indexing.IndexingMixin):
             * 'inside': Only fill NaNs surrounded by valid values
               (interpolate).
             * 'outside': Only fill NaNs outside valid values (extrapolate).
+
+        limit_behavior : {'fill', 'skip'}, default 'fill'
+            How to handle NaN gaps relative to the limit.
+
+            * 'fill': Default behavior. Fill up to 'limit' consecutive NaNs.
+            * 'skip': Only interpolate if gap size <= limit. If gap exceeds
+              limit, skip the entire gap (no interpolation).
+
+            .. versionadded:: 2.2.0
 
         **kwargs : optional
             Keyword arguments to pass on to the interpolating function.
@@ -8102,6 +8112,7 @@ class NDFrame(PandasObject, indexing.IndexingMixin):
             )
 
         limit_direction = missing.infer_limit_direction(limit_direction, method)
+        limit_behavior = missing.validate_limit_behavior(limit_behavior)
 
         index = missing.get_interp_index(method, obj.index)
         new_data = obj._mgr.interpolate(
@@ -8110,6 +8121,7 @@ class NDFrame(PandasObject, indexing.IndexingMixin):
             limit=limit,
             limit_direction=limit_direction,
             limit_area=limit_area,
+            limit_behavior=limit_behavior,
             inplace=inplace,
             **kwargs,
         )
