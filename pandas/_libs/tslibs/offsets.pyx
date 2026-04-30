@@ -7396,8 +7396,8 @@ cpdef to_offset(freq, bint is_period=False):
                         #  into the offset
                         offset *= stride_sign
                 else:
-                    stride = int(stride)
                     offset = _get_offset(name)
+                    stride = int(stride)
                     offset = offset * int(np.fabs(stride) * stride_sign)
 
                 if result is None:

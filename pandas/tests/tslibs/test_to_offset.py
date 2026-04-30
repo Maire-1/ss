@@ -233,7 +233,7 @@ def test_to_offset_lowercase_frequency_deprecated(freq_depr, expected):
     assert result == expected
 
 
-@pytest.mark.parametrize("freq", ["2H", "2BH", "2S"])
+@pytest.mark.parametrize("freq", ["2H", "2BH", "2S", "2.5H", "2.5S"])
 def test_to_offset_uppercase_frequency_raises(freq):
     msg = f"Invalid frequency: {freq}"
 
