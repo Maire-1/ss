@@ -240,6 +240,7 @@ def test_to_offset_lowercase_frequency_deprecated(freq_depr, expected):
         ("2BH", "bh"),
         ("2S", "s"),
         ("2.5H", "h"),
+        ("2.5BH", "bh"),
         ("2.5S", "s"),
     ],
 )
