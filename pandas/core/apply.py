@@ -887,7 +887,7 @@ class NDFrameApply(Apply):
             return obj._constructor(index=func_names, columns=obj.columns)
 
         # Compute reductions per dtype group to preserve per-column dtypes.
-        groups = obj.columns.groupby(obj.dtypes)  # type: ignore[arg-type]
+        groups = obj.columns.groupby(obj.dtypes)
         pieces = []
         for dtype in groups:
             cols = groups[dtype]
