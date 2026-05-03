@@ -1737,7 +1737,16 @@ class EABackedBlock(Block):
 
     @final
     def where(self, other, cond) -> list[Block]:
-        arr = self.values.T
+        values = self.values
+        # For 2D EAs whose .T is not zero-copy, operate in storage layout
+        #  (n_cols, n_rows) instead of transposing values, e.g. for
+        #  pa.Table-backed ArrowExtensionArray.
+        skip_transpose = (
+            values.ndim == 2
+            and isinstance(values.dtype, ExtensionDtype)
+            and not values.dtype._can_fast_transpose
+        )
+        arr = values if skip_transpose else values.T
 
         cond = extract_bool_array(cond)
 
@@ -1745,6 +1754,11 @@ class EABackedBlock(Block):
         orig_cond = cond
         other = self._maybe_squeeze_arg(other)
         cond = self._maybe_squeeze_arg(cond)
+
+        if skip_transpose:
+            cond = cond.T
+            if isinstance(other, (np.ndarray, ExtensionArray)) and other.ndim == 2:
+                other = other.T
 
         if other is lib.no_default:
             other = self.fill_value
@@ -1756,7 +1770,9 @@ class EABackedBlock(Block):
             return [self.copy(deep=False)]
 
         try:
-            res_values = arr._where(cond, other).T
+            res_values = arr._where(cond, other)
+            if not skip_transpose:
+                res_values = res_values.T
         except OutOfBoundsDatetime:
             raise
         except (ValueError, TypeError):
@@ -1983,6 +1999,8 @@ class ExtensionBlock(EABackedBlock):
         # TODO(EA2D): override unnecessary with 2D EAs
         if self.ndim == 1:
             return (len(self.values),)
+        if not is_1d_only_ea_dtype(self.dtype):
+            return self.values.shape
         return len(self._mgr_locs), len(self.values)
 
     def iget(self, i: int | tuple[int, int] | tuple[slice, int]):
@@ -1993,6 +2011,10 @@ class ExtensionBlock(EABackedBlock):
         #  Literal[0] | tuple[Literal[0], int] | tuple[slice, int]
 
         # Note: only reached with self.ndim == 2
+
+        if not is_1d_only_ea_dtype(self.dtype) and self.values.ndim == 2:
+            # 2D EA: delegate to base Block.iget which does values[i]
+            return self.values[i]  # type: ignore[index]
 
         if isinstance(i, tuple):
             # TODO(EA2D): unnecessary with 2D EAs
@@ -2141,7 +2163,10 @@ class ExtensionBlock(EABackedBlock):
         """
         # GH#42787 in principle this is equivalent to values[..., slicer], but we don't
         # require subclasses of ExtensionArray to support that form (for now).
-        new_values = self.values[slicer]
+        if self.values.ndim == 2:
+            new_values = self.values[..., slicer]  # type: ignore[call-overload]
+        else:
+            new_values = self.values[slicer]
         return type(self)(new_values, self._mgr_locs, ndim=self.ndim, refs=self.refs)
 
     def _unstack(
@@ -2165,10 +2190,40 @@ class ExtensionBlock(EABackedBlock):
         #  us if there are any -1s in the relevant indices.  When False,
         #  that allows us to go through a faster path in 'take', among
         #  other things avoiding e.g. Categorical._validate_scalar.
+
+        values = self.values
+        if values.ndim == 2:
+            # For 2D EAs (e.g. Arrow with _supports_2d), extract each
+            # input column as 1D, take rows, and reshape back to 2D.
+            # Each output block is single-column because unstack changes
+            # the column axis — we can't predict which output columns will
+            # be adjacent, so we emit one block per (input_col, placement)
+            # pair and let BlockManager consolidate later.
+            blocks = []
+            for col_idx in range(values.shape[0]):
+                col_1d = values[col_idx]
+                for i, (indices, place) in enumerate(
+                    zip(new_values.T, new_placement, strict=True)
+                ):
+                    taken = col_1d.take(
+                        indices,
+                        allow_fill=needs_masking[i],
+                        fill_value=fill_value,
+                    )
+                    taken = taken.reshape(1, -1)
+                    blocks.append(
+                        type(self)(
+                            taken,
+                            BlockPlacement(place),
+                            ndim=2,
+                        )
+                    )
+            return blocks
+
         blocks = [
             # TODO: could cast to object depending on fill_value?
             type(self)(
-                self.values.take(
+                values.take(
                     indices, allow_fill=needs_masking[i], fill_value=fill_value
                 ),
                 BlockPlacement(place),
@@ -2401,11 +2456,18 @@ def ensure_block_shape(values: ArrayLike, ndim: int = 1) -> ArrayLike:
 
     if values.ndim < ndim:
         if not is_1d_only_ea_dtype(values.dtype):
-            # TODO(EA2D): https://github.com/pandas-dev/pandas/issues/23023
-            # block.shape is incorrect for "2D" ExtensionArrays
-            # We can't, and don't need to, reshape.
-            values = cast("np.ndarray | DatetimeArray | TimedeltaArray", values)
-            values = values.reshape(1, -1)
+            if isinstance(values, ExtensionArray) and getattr(
+                values.dtype, "_supports_2d", False
+            ):
+                # 2D-capable EA (e.g. ArrowExtensionArray with pa.Table
+                # backing): reshape via its own reshape method.
+                values = values.reshape(1, -1)  # type: ignore[attr-defined]
+            else:
+                # TODO(EA2D): https://github.com/pandas-dev/pandas/issues/23023
+                # block.shape is incorrect for "2D" ExtensionArrays
+                # We can't, and don't need to, reshape.
+                values = cast("np.ndarray | DatetimeArray | TimedeltaArray", values)
+                values = values.reshape(1, -1)
 
     return values
 
