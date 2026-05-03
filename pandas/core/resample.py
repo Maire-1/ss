@@ -79,6 +79,7 @@ from pandas.tseries.frequencies import (
 )
 from pandas.tseries.offsets import (
     Day,
+    Hour,
     Tick,
 )
 
@@ -2458,7 +2459,11 @@ class TimeGrouper(Grouper):
         else:
             freq = to_offset(freq)
 
-        if not isinstance(freq, Tick):
+        # GH#44996: for tz-naive Day freq, origin/offset take effect
+        # (Day is routed through the Tick path in _get_timestamp_range_edges).
+        _index_tz = getattr(getattr(obj, "index", None), "tz", None)
+        _day_tz_naive = isinstance(freq, Day) and _index_tz is None
+        if not isinstance(freq, Tick) and not _day_tz_naive:
             if offset is not None:
                 warnings.warn(
                     "The 'offset' keyword does not take effect when resampling "
@@ -2944,7 +2949,7 @@ def _get_timestamp_range_edges(
     -------
     A tuple of length 2, containing the adjusted pd.Timestamp objects.
     """
-    if isinstance(freq, Tick):
+    if isinstance(freq, Tick) or (isinstance(freq, Day) and first.tz is None):
         index_tz = first.tz
         if isinstance(origin, Timestamp) and (origin.tz is None) != (index_tz is None):
             raise ValueError("The origin must have the same timezone as the index.")
@@ -2952,6 +2957,11 @@ def _get_timestamp_range_edges(
             # set the epoch based on the timezone to have similar bins results when
             # resampling on the same kind of indexes on different timezones
             origin = Timestamp("1970-01-01", tz=index_tz)
+
+        if isinstance(freq, Day):
+            # GH#44996: tz-naive Day should produce the same bins as the
+            # equivalent Hour offset.
+            freq = Hour(24 * freq.n)
 
         first, last = _adjust_dates_anchored(
             first,
@@ -2962,6 +2972,12 @@ def _get_timestamp_range_edges(
             offset=offset,
             unit=unit,
         )
+
+        if index_tz is not None and first.tz is None:
+            # GH#58380: use nonexistent="shift_forward" to handle DST
+            # transitions where the computed bin edge is nonexistent.
+            first = first.tz_localize(index_tz, nonexistent="shift_forward")
+            last = last.tz_localize(index_tz, nonexistent="shift_forward")
     else:
         first = first.normalize()
         last = last.normalize()
