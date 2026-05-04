@@ -1243,8 +1243,24 @@ class BaseMaskedArray(OpsMixin, ExtensionArray):
         pct: bool = False,
     ):
         # GH#62043 Avoid going through copy-making ensure_data in algorithms.rank
-        if axis != 0 or self.ndim != 1:
+        if axis != 0:
             raise NotImplementedError
+
+        if self.ndim == 2:
+            # Rank column-by-column using the 1D implementation
+            results = [
+                self[:, col_idx]._rank(  # type: ignore[call-overload]
+                    axis=0,
+                    method=method,
+                    na_option=na_option,
+                    ascending=ascending,
+                    pct=pct,
+                )
+                for col_idx in range(self.shape[1])
+            ]
+            result_data = np.column_stack([res._data for res in results])
+            result_mask = np.column_stack([res._mask for res in results])
+            return type(results[0])._simple_new(result_data, result_mask)
 
         from pandas.core.arrays import FloatingArray
 
@@ -1600,9 +1616,6 @@ class BaseMaskedArray(OpsMixin, ExtensionArray):
         Dispatch to quantile_with_mask, needed because we do not have
         _from_factorized.
 
-        Notes
-        -----
-        We assume that all impacted cases are 1D-only.
         """
         res = quantile_with_mask(
             self._data,
@@ -1618,10 +1631,19 @@ class BaseMaskedArray(OpsMixin, ExtensionArray):
             # Our result mask is all-False unless we are all-NA, in which
             #  case it is all-True.
             if self.ndim == 2:
-                # I think this should be out_mask=self.isna().all(axis=1)
-                #  but am holding off until we have tests
-                raise NotImplementedError
-            if self.isna().all():
+                # quantile_with_mask computes along axis=1, so check
+                # if each row (= DataFrame column) is all-NA
+                out_mask = np.asarray(self.isna().all(axis=1))
+                if out_mask.ndim == 1:
+                    # broadcast to match res shape (ncols, nqs)
+                    out_mask = np.broadcast_to(
+                        out_mask[:, np.newaxis], res.shape
+                    ).copy()
+
+                if is_integer_dtype(self.dtype) and out_mask.any():
+                    res = res.copy()
+                    res[out_mask] = 0
+            elif self.isna().all():
                 out_mask = np.ones(res.shape, dtype=bool)
 
                 if is_integer_dtype(self.dtype):
