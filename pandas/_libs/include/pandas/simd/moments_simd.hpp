@@ -154,8 +154,8 @@ Moments merge_batches(batch_type &nobs, batch_type &mean, batch_type &m2,
 
 struct accumulate_moments_simd {
   template <class Arch>
-  Moments operator()([[maybe_unused]] Arch, const double *values, std::size_t n,
-                     int skipna, const uint8_t *mask, int max_moment);
+  Moments operator()(Arch, const double *values, std::size_t n, int skipna,
+                     const uint8_t *mask, int max_moment);
 };
 
 template <>
