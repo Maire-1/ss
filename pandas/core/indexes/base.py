@@ -4959,8 +4959,13 @@ class Index(IndexOpsMixin, PandasObject):
             rev_indexer = lib.get_reverse_indexer(left_lev_indexer, len(old_level))
             old_codes = left.codes[level]
 
-            taker = old_codes[old_codes != -1]
-            new_lev_codes = rev_indexer.take(taker)
+            # Map old codes to new codes via rev_indexer, preserving
+            # -1 codes for NaN entries (GH#60908).
+            new_lev_codes = np.where(
+                old_codes == -1,
+                -1,
+                rev_indexer.take(np.maximum(old_codes, 0)),
+            )
 
             new_codes = list(left.codes)
             new_codes[level] = new_lev_codes
@@ -4971,10 +4976,16 @@ class Index(IndexOpsMixin, PandasObject):
             if keep_order:  # just drop missing values. o.w. keep order
                 left_indexer = np.arange(len(left), dtype=np.intp)
                 left_indexer = cast("np.ndarray", left_indexer)
-                mask = new_lev_codes != -1
-                if not mask.all():
-                    new_codes = [lab[mask] for lab in new_codes]
-                    left_indexer = left_indexer[mask]
+                # Distinguish NaN entries (old_codes == -1) from entries
+                # whose level value is not present in the new level after
+                # the join (new_lev_codes == -1 but old_codes != -1).
+                # Only drop the latter; NaN entries should be preserved
+                # (GH#60908).
+                mask = (old_codes != -1) & (new_lev_codes == -1)
+                if mask.any():
+                    keep = ~mask
+                    new_codes = [lab[keep] for lab in new_codes]
+                    left_indexer = left_indexer[keep]
 
             elif level == 0:  # outer most level, take the fast route
                 max_new_lev = 0 if len(new_lev_codes) == 0 else new_lev_codes.max()
