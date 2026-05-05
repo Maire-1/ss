@@ -104,6 +104,7 @@ from pandas.core.dtypes.concat import concat_compat
 from pandas.core.dtypes.dtypes import (
     ArrowDtype,
     BaseMaskedDtype,
+    DatetimeTZDtype,
     ExtensionDtype,
 )
 from pandas.core.dtypes.generic import (
@@ -258,6 +259,41 @@ if TYPE_CHECKING:
     from pandas.core.interchange.dataframe_protocol import DataFrame as DataFrameXchg
 
     from pandas.io.formats.style import Styler
+
+
+# select_dtypes: string aliases that name a parameterized EA kind which does
+# not parse via pandas_dtype (so the unparametrized-string fallback below
+# cannot reach them). Mapped to the class for kind matching.
+_SELECT_DTYPES_EA_ALIASES: dict[str, type[ExtensionDtype]] = {
+    "datetimetz": DatetimeTZDtype,
+    "datetime64tz": DatetimeTZDtype,
+}
+
+# select_dtypes: string kind specs that name a (numpy kind char, itemsize)
+# pair shared across numpy, masked, and Arrow backends. Used to match by
+# kind rather than by storage class so that e.g. select_dtypes("int64")
+# selects np.int64, Int64, and ArrowDtype(int64) columns alike.
+_SELECT_DTYPES_KIND_BITNESS: dict[str, tuple[str, int]] = {
+    "int8": ("i", 1),
+    "int16": ("i", 2),
+    "int32": ("i", 4),
+    "int64": ("i", 8),
+    "uint8": ("u", 1),
+    "uint16": ("u", 2),
+    "uint32": ("u", 4),
+    "uint64": ("u", 8),
+    "float32": ("f", 4),
+    "float64": ("f", 8),
+    "bool": ("b", 1),
+}
+
+# select_dtypes: kind-only string specs (no specific bitness).
+_SELECT_DTYPES_KIND_CHAR: dict[str, str] = {
+    "datetime": "M",
+    "datetime64": "M",
+    "timedelta": "m",
+    "timedelta64": "m",
+}
 
 
 # -----------------------------------------------------------------------
@@ -5375,67 +5411,192 @@ class DataFrame(NDFrame, OpsMixin):
         if not any(selection):
             raise ValueError("at least one of include or exclude must be nonempty")
 
-        # convert the myriad valid dtypes object to a single representation
+        # Convert user-facing dtype specs into three buckets:
+        #  * numpy scalar types (matched via issubclass on dtype.type), used
+        #    for explicit numpy types like np.int64;
+        #  * ExtensionDtype requests (matched via isinstance for classes,
+        #    equality for instances);
+        #  * (kind char, itemsize) kind specs from string kind names like
+        #    "int64" or "datetime", matching by kind+itemsize across numpy,
+        #    masked, and Arrow backends.
+        # Keeping these separate fixes GH#40234 (Int64Dtype no longer matches
+        # int64 by class identity) and GH#59888 (Arrow timestamps no longer
+        # collide with "datetime64[ns]").
         def check_int_infer_dtype(dtypes):
             converted_dtypes: list[type] = []
+            ea_requests: list = []
+            kind_specs: list[tuple[str, int | None]] = []
             for dtype in dtypes:
                 # Numpy maps int to different types (int32, in64) on Windows and Linux
                 # see https://github.com/numpy/numpy/issues/9464
                 if (isinstance(dtype, str) and dtype == "int") or (dtype is int):
-                    converted_dtypes.append(np.int32)
-                    converted_dtypes.append(np.int64)
+                    # Numpy maps int to different widths (int32, int64) on
+                    # Windows vs Linux; cover both. Kind specs also pick up
+                    # Int32Dtype/Int64Dtype and ArrowDtype int32/int64.
+                    # https://github.com/numpy/numpy/issues/9464
+                    kind_specs.append(("i", 4))
+                    kind_specs.append(("i", 8))
                 elif dtype == "float" or dtype is float:
                     # GH#42452 : np.dtype("float") coerces to np.float64 from Numpy 1.20
-                    converted_dtypes.extend([np.float64, np.float32])
+                    kind_specs.append(("f", 4))
+                    kind_specs.append(("f", 8))
+                elif isinstance(dtype, ExtensionDtype):
+                    # GH#40234: EA instances match by equality
+                    ea_requests.append(dtype)
+                elif isinstance(dtype, type) and issubclass(dtype, ExtensionDtype):
+                    # EA subclass (possibly parameterized like ArrowDtype) matches
+                    # by isinstance. Avoid calling pandas_dtype(cls) which emits
+                    # "Instantiating X without any arguments" for parameterized EAs.
+                    ea_requests.append(dtype)
+                elif isinstance(dtype, type) and issubclass(dtype, np.generic):
+                    # Numpy scalar types (np.number, np.floating, np.inexact, ...).
+                    # Skip the pandas_dtype round-trip, which would call np.dtype()
+                    # and emit a DeprecationWarning for abstract numpy scalars.
+                    converted_dtypes.append(infer_dtype_from_object(dtype))
+                elif isinstance(dtype, type):
+                    # Python types (e.g. `str` resolves to StringDtype under
+                    # the future string option). Route to the EA class as a
+                    # kind request; otherwise fall through to numpy.
+                    try:
+                        parsed = pandas_dtype(dtype)
+                    except TypeError:
+                        parsed = None
+                    if isinstance(parsed, ExtensionDtype):
+                        ea_requests.append(type(parsed))
+                    else:
+                        converted_dtypes.append(infer_dtype_from_object(dtype))
+                elif isinstance(dtype, str):
+                    # Kind-name strings span numpy + EA backends.
+                    if dtype in _SELECT_DTYPES_KIND_BITNESS:
+                        kind_char, size = _SELECT_DTYPES_KIND_BITNESS[dtype]
+                        kind_specs.append((kind_char, size))
+                        continue
+                    if dtype in _SELECT_DTYPES_KIND_CHAR:
+                        kind_specs.append((_SELECT_DTYPES_KIND_CHAR[dtype], None))
+                        continue
+                    if dtype in _SELECT_DTYPES_EA_ALIASES:
+                        # Parameterized EA kinds whose legacy alias does not
+                        # parse via pandas_dtype.
+                        ea_requests.append(_SELECT_DTYPES_EA_ALIASES[dtype])
+                        continue
+                    # GH#59888: EA-parseable strings become EA requests;
+                    # bracket-free strings name the kind (class match), while
+                    # bracketed strings name a specific parametrization
+                    # (instance match).
+                    try:
+                        parsed = pandas_dtype(dtype)
+                    except TypeError:
+                        parsed = None
+                    if isinstance(parsed, ExtensionDtype):
+                        if "[" in dtype:
+                            ea_requests.append(parsed)
+                        else:
+                            ea_requests.append(type(parsed))
+                    else:
+                        converted_dtypes.append(infer_dtype_from_object(dtype))
                 else:
                     converted_dtypes.append(infer_dtype_from_object(dtype))
-            return frozenset(converted_dtypes)
+            return (
+                frozenset(converted_dtypes),
+                tuple(ea_requests),
+                frozenset(kind_specs),
+            )
 
-        include = check_int_infer_dtype(include)
-        exclude = check_int_infer_dtype(exclude)
+        include_np, include_ea, include_kind = check_int_infer_dtype(include)
+        exclude_np, exclude_ea, exclude_kind = check_int_infer_dtype(exclude)
 
-        for dtypes in (include, exclude):
+        for dtypes in (include_np, exclude_np):
             invalidate_string_dtypes(dtypes)
 
         # can't both include AND exclude!
-        if not include.isdisjoint(exclude):
-            raise ValueError(f"include and exclude overlap on {(include & exclude)}")
+        if not include_np.isdisjoint(exclude_np):
+            raise ValueError(
+                f"include and exclude overlap on {(include_np & exclude_np)}"
+            )
+        ea_overlap = set(include_ea) & set(exclude_ea)
+        if ea_overlap:
+            raise ValueError(f"include and exclude overlap on {ea_overlap}")
+        if not include_kind.isdisjoint(exclude_kind):
+            raise ValueError(
+                f"include and exclude overlap on {include_kind & exclude_kind}"
+            )
 
-        def dtype_predicate(dtype: DtypeObj, dtypes_set) -> bool:
-            # GH 46870: BooleanDtype._is_numeric == True but should be excluded
-            dtype = dtype if not isinstance(dtype, ArrowDtype) else dtype.numpy_dtype
-            return (
-                issubclass(dtype.type, tuple(dtypes_set))
-                or (
-                    np.number in dtypes_set
+        def _matches_ea(dtype: DtypeObj, ea_reqs: tuple) -> bool:
+            for req in ea_reqs:
+                if isinstance(req, type):
+                    # class -> "any dtype of this class"
+                    if isinstance(dtype, req):
+                        return True
+                # instance -> exact-dtype match
+                elif dtype == req:
+                    return True
+            return False
+
+        def _matches_kind(dtype: DtypeObj, kind_specs) -> bool:
+            if not kind_specs:
+                return False
+            kind = getattr(dtype, "kind", None)
+            if kind is None:
+                return False
+            itemsize = getattr(dtype, "itemsize", None)
+            for kind_char, size in kind_specs:
+                if kind != kind_char:
+                    continue
+                if size is None or size == itemsize:
+                    return True
+            return False
+
+        def dtype_predicate(dtype: DtypeObj, numpy_set, ea_reqs, kind_specs) -> bool:
+            if _matches_ea(dtype, ea_reqs):
+                return True
+            if _matches_kind(dtype, kind_specs):
+                return True
+            if isinstance(dtype, ExtensionDtype):
+                # EA column not matched by any EA or kind request; still
+                # participates in the "number" capability request and in the
+                # StringDtype backcompat for np.object_ (GH#61916).
+                # GH#46870: BooleanDtype._is_numeric == True but should be excluded
+                if (
+                    np.number in numpy_set
                     and getattr(dtype, "_is_numeric", False)
                     and not is_bool_dtype(dtype)
-                )
-                # backwards compat for the default `str` dtype being selected by object
-                or (
+                ):
+                    return True
+                if (
                     isinstance(dtype, StringDtype)
                     and dtype.na_value is np.nan
-                    and np.object_ in dtypes_set
-                )
-            )
+                    and np.object_ in numpy_set
+                ):
+                    return True
+                return False
+            if numpy_set:
+                return issubclass(dtype.type, tuple(numpy_set))
+            return False
 
         def predicate(arr: ArrayLike) -> bool:
             dtype = arr.dtype
-            if include:
-                if not dtype_predicate(dtype, include):
+            if include_np or include_ea or include_kind:
+                if not dtype_predicate(dtype, include_np, include_ea, include_kind):
                     return False
 
-            if exclude:
-                if dtype_predicate(dtype, exclude):
+            if exclude_np or exclude_ea or exclude_kind:
+                if dtype_predicate(dtype, exclude_np, exclude_ea, exclude_kind):
                     return False
 
             return True
 
         blk_dtypes = self._mgr.get_unique_dtypes()
+
+        def _requests_string_dtype(reqs: tuple) -> bool:
+            return any(
+                req is StringDtype or isinstance(req, StringDtype) for req in reqs
+            )
+
+
         if (
-            np.object_ in include
-            and str not in include
-            and str not in exclude
+            np.object_ in include_np
+            and not _requests_string_dtype(include_ea)
+            and not _requests_string_dtype(exclude_ea)
             and any(
                 isinstance(dtype, StringDtype) and dtype.na_value is np.nan
                 for dtype in blk_dtypes
