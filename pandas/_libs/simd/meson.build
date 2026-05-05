@@ -57,4 +57,3 @@ moments_simd_dep = declare_dependency(
     link_with: moments_libs,
     include_directories: [inc_pd],
 )
-

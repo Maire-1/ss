@@ -9,8 +9,8 @@ The full license is in the LICENSE file, distributed with this software.
 
 #pragma once
 
-#include "pandas_simd_config.h"
 #include "pandas/moments.h"
+#include "pandas_simd_config.h"
 #include "xsimd/xsimd.hpp"
 #include <cassert>
 #include <cmath>
