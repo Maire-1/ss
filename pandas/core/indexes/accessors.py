@@ -248,18 +248,20 @@ class ArrowTemporalProperties(PandasDelegate, PandasObject, NoNewAttributesMixin
     def components(self) -> DataFrame:
         from pandas import DataFrame
 
+        arr = cast("ArrowExtensionArray", self._parent.array)
+
+        seconds = arr._to_timedeltaarray().components.seconds
+        seconds_array = type(arr)._from_sequence(seconds, dtype=arr._dt_days.dtype)
+
         components_df = DataFrame(
             {
-                col: getattr(self._parent.array, f"_dt_{col}")
-                for col in [
-                    "days",
-                    "hours",
-                    "minutes",
-                    "seconds",
-                    "milliseconds",
-                    "microseconds",
-                    "nanoseconds",
-                ]
+                "days": arr._dt_days,
+                "hours": arr._dt_hours,
+                "minutes": arr._dt_minutes,
+                "seconds": seconds_array,
+                "milliseconds": arr._dt_milliseconds,
+                "microseconds": arr._dt_microseconds,
+                "nanoseconds": arr._dt_nanoseconds,
             }
         )
         return components_df
