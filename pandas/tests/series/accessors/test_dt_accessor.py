@@ -779,6 +779,37 @@ class TestSeriesDatetimeValues:
         )
         tm.assert_series_equal(result, expected)
 
+    def test_dt_is_year_start_freq_business_year_start(self):
+        # GH#58920
+        dr = date_range("2020-10-30", periods=5, freq="BYS")
+
+        result = Series(dr).dt.is_year_start
+        expected = Series([True, True, True, True, True])
+        tm.assert_series_equal(result, expected)
+
+    def test_dt_is_month_start_freq_business_month_start(self):
+        # GH#58920
+        dr = date_range("2020-01-01", periods=12, freq="BMS")
+
+        result = Series(dr).dt.is_month_start
+        expected = Series([True] * 12)
+        tm.assert_series_equal(result, expected)
+
+    def test_dt_is_quarter_start_freq_business_quarter_start(self):
+        # GH#58920
+        dr = date_range("2020-01-01", periods=8, freq="BQS")
+
+        result = Series(dr).dt.is_quarter_start
+        expected = Series([True] * 8)
+        tm.assert_series_equal(result, expected)
+
+    def test_dt_is_year_start_consistency_with_index(self):
+        # GH#58920
+        dr = date_range("2020-10-30", periods=5, freq="BYS")
+        ser = Series(dr)
+
+        tm.assert_series_equal(ser.dt.is_year_start, Series(dr.is_year_start))
+
 
 class TestSeriesPeriodValuesDtAccessor:
     @pytest.mark.parametrize(
