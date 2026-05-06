@@ -186,25 +186,42 @@ def melt(
     value_vars = ensure_list_vars(value_vars, "value_vars", frame.columns)
 
     # GH61475 - prevent AttributeError when duplicate column in id_vars
-    if len(frame.columns.get_indexer_for(id_vars)) > len(id_vars):
-        raise ValueError("id_vars cannot contain duplicate columns.")
+    duplicate_id_cols = [col for col in id_vars if frame.columns.tolist().count(col) > 1]
+    if duplicate_id_cols:
+        raise ValueError(
+            f"id_vars contains columns with duplicate labels in the DataFrame: "
+            f"{duplicate_id_cols}. Please rename these columns before melting."
+        )
 
     if id_vars or value_vars:
         if col_level is not None:
             level = frame.columns.get_level_values(col_level)
         else:
             level = frame.columns
-        labels = id_vars + value_vars
-        idx = level.get_indexer_for(labels)
-        missing = idx == -1
-        if missing.any():
-            missing_labels = [
-                lab for lab, not_found in zip(labels, missing, strict=True) if not_found
-            ]
+
+        # Check id_vars and value_vars separately for clearer error messages
+        id_idx = level.get_indexer_for(id_vars)
+        missing_id = [
+            lab for lab, not_found in zip(id_vars, id_idx == -1, strict=True)
+            if not_found
+        ]
+        if missing_id:
             raise KeyError(
-                "The following id_vars or value_vars are not present in "
-                f"the DataFrame: {missing_labels}"
+                f"The following id_vars are not present in the DataFrame: {missing_id}"
             )
+
+        value_idx = level.get_indexer_for(value_vars)
+        missing_value = [
+            lab for lab, not_found in zip(value_vars, value_idx == -1, strict=True)
+            if not_found
+        ]
+        if missing_value:
+            raise KeyError(
+                "The following value_vars are not present in the DataFrame: "
+                f"{missing_value}"
+            )
+
+        idx = level.get_indexer_for(id_vars + value_vars)
         if value_vars_was_not_none:
             frame = frame.iloc[:, algos.unique(idx)]
         else:

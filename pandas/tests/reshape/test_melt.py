@@ -331,27 +331,38 @@ class TestMelt:
         )
 
         # Try to melt with missing `value_vars` column name
-        msg = "The following id_vars or value_vars are not present in the DataFrame:"
-        with pytest.raises(KeyError, match=msg):
+        with pytest.raises(
+            KeyError,
+            match="The following value_vars are not present in the DataFrame:",
+        ):
             df.melt(["a", "b"], ["C", "d"])
 
         # Try to melt with missing `id_vars` column name
-        with pytest.raises(KeyError, match=msg):
-            df.melt(["A", "b"], ["c", "d"])
-
-        # Multiple missing
         with pytest.raises(
             KeyError,
-            match=msg,
+            match="The following id_vars are not present in the DataFrame:",
+        ):
+            df.melt(["A", "b"], ["c", "d"])
+
+        # Multiple missing id_vars
+        with pytest.raises(
+            KeyError,
+            match="The following id_vars are not present in the DataFrame:",
         ):
             df.melt(["a", "b", "not_here", "or_there"], ["c", "d"])
 
         # Multiindex melt fails if column is missing from multilevel melt
         df.columns = [list("ABCD"), list("abcd")]
-        with pytest.raises(KeyError, match=msg):
+        with pytest.raises(
+            KeyError,
+            match="The following id_vars are not present in the DataFrame:",
+        ):
             df.melt([("E", "a")], [("B", "b")])
         # Multiindex fails if column is missing from single level melt
-        with pytest.raises(KeyError, match=msg):
+        with pytest.raises(
+            KeyError,
+            match="The following value_vars are not present in the DataFrame:",
+        ):
             df.melt(["A"], ["F"], col_level=0)
 
     def test_melt_mixed_int_str_id_vars(self):
@@ -558,10 +569,23 @@ class TestMelt:
     def test_melt_duplicate_column_header_raises(self):
         # GH61475
         df = DataFrame([[1, 2, 3], [3, 4, 5]], columns=["A", "A", "B"])
-        msg = "id_vars cannot contain duplicate columns."
+        msg = (
+            r"id_vars contains columns with duplicate labels in the DataFrame: "
+            r"\['A'\]\. Please rename these columns before melting\."
+        )
 
         with pytest.raises(ValueError, match=msg):
             df.melt(id_vars=["A"], value_vars=["B"])
+
+    def test_melt_duplicate_column_header_names_in_error(self):
+        # GH61475 - error message should name the specific duplicate column(s)
+        df = DataFrame(
+            [[1, 2, 3, 4], [5, 6, 7, 8]], columns=["X", "X", "Y", "Z"]
+        )
+        msg = r"id_vars contains columns with duplicate labels in the DataFrame: \['X'\]"
+
+        with pytest.raises(ValueError, match=msg):
+            df.melt(id_vars=["X"], value_vars=["Y"])
 
 
 class TestLreshape:
