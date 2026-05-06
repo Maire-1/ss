@@ -2,7 +2,10 @@
 # Minimum requirements for the build system to execute.
 # See https://github.com/scipy/scipy/pull/12940 for the AIX issue.
 requires = [
-    "meson-python>=0.19.0,<1",
+    # TEMPORARY: pin to the meson-python fork branch that implements
+    # PEP 770 SBOM routing (mesonbuild/meson-python#843). Revert to
+    # "meson-python>=0.20.0,<1" once that PR lands in a released version.
+    "meson-python @ git+https://github.com/fangchenli/meson-python.git@feat/distinfo-placeholder",
     "meson>=1.2.3,<2",
     "wheel",
     "Cython>3.1.0,<4.0.0a0",  # Note: sync with environment.yml and asv.conf.json
@@ -81,6 +84,7 @@ matplotlib = "pandas:plotting._matplotlib"
 
 [project.optional-dependencies]
 test = ['hypothesis>=6.116.0', 'pytest>=8.3.4', 'pytest-xdist>=3.6.1']
+sbom = ['check-jsonschema']
 pyarrow = ['pyarrow>=13.0.0']
 performance = ['bottleneck>=1.4.2', 'numba>=0.60.0', 'numexpr>=2.10.2']
 computation = ['scipy>=1.14.1', 'xarray>=2024.10.0']
@@ -190,7 +194,7 @@ environment = {CFLAGS="-g0"}
 
 [[tool.cibuildwheel.overrides]]
 select = "*pyodide*"
-# Pyodide repairs wheels on its own, using auditwheel-emscripten
+# Pyodide repairs wheels on its own, using auditwheel-emscripten.
 repair-wheel-command = ""
 # https://github.com/pyodide/pyodide/issues/5805
 build-verbosity = 1

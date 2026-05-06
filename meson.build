@@ -95,4 +95,23 @@ endif
 # Needed by pandas.test() when it looks for the pytest ini options
 py.install_sources('pyproject.toml', subdir: 'pandas')
 
+# PEP 770 SBOM for vendored components. Generated at build time from
+# LICENSES/vendored.toml; meson-python (>=0.20.0) recognises the
+# <name>-<version>.dist-info/ prefix under {py_purelib} and routes the
+# output into the wheel's own .dist-info/sboms/ at pack time.
+distinfo = meson.project_name() + '-' + meson.project_version() + '.dist-info'
+custom_target(
+    'pandas-vendored-sbom',
+    output: 'pandas.cdx.json',
+    command: [
+        py,
+        files('scripts/generate_sbom.py'),
+        '@OUTPUT@',
+        '--version',
+        meson.project_version(),
+    ],
+    install: true,
+    install_dir: py.get_install_dir() / distinfo / 'sboms',
+)
+
 subdir('pandas')
