@@ -610,6 +610,22 @@ def sanitize_array(
 
         return data
 
+    # GH63511
+    # All Pyarrow-backed ChunkedArray and Arrays
+    # should be wrapped by ArrowExtensionArray
+    elif (
+        hasattr(data, "type")
+        and "pyarrow" in type(data).__module__
+        and ("Array" in type(data).__name__ or "ChunkedArray" in type(data).__name__)
+    ):
+        try:
+            from pandas.core.arrays.arrow import ArrowExtensionArray
+
+            subarr = ArrowExtensionArray(data)
+        except (ImportError, AttributeError):
+            # Fallback when ArrowExtensionArray is unavailable
+            subarr = data
+
     elif isinstance(data, ABCExtensionArray):
         # it is already ensured above this is not a NumpyExtensionArray
         # Until GH#49309 is fixed this check needs to come before the
@@ -654,7 +670,7 @@ def sanitize_array(
 
             if (
                 subarr is data
-                or (subarr.dtype == "str" and subarr.dtype.storage == "python")  # type: ignore[union-attr]
+                or (subarr.dtype == "str" and subarr.dtype.storage == "python")
             ) and copy:
                 subarr = subarr.copy()
 

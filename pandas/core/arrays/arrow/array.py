@@ -17,6 +17,7 @@ from typing import (
     cast,
     overload,
 )
+import uuid
 import warnings
 
 import numpy as np
@@ -1209,6 +1210,18 @@ class ArrowExtensionArray(
         return len(self._pa_array)
 
     def __contains__(self, key) -> bool:
+        if isinstance(
+            key, uuid.UUID
+        ):  # Moved to the top to prevent interpreting UUID object through dtype logic
+            # GH#63511 uuid.UUID not hashable, convert to bytes for the check
+            key = key.bytes
+            if self._pa_array.type != pa.uuid():
+                return (self._pa_array == key).any().as_py()
+            # IMPORTANT: avoid dtype.kind logic for None
+        if (
+            key is None
+        ):  # Need this if user passes None to not trigger dtype checks that cause crash
+            return False
         # https://github.com/pandas-dev/pandas/pull/51307#issuecomment-1426372604
         if isna(key) and key is not self.dtype.na_value:
             if lib.is_float(key) and is_nan_na():
@@ -1216,11 +1229,9 @@ class ArrowExtensionArray(
             elif self.dtype.kind == "f" and lib.is_float(key):
                 # Check specifically for NaN
                 return pc.any(pc.is_nan(self._pa_array)).as_py()
-
             # e.g. date or timestamp types we do not allow None here to match pd.NA
             return False
             # TODO: maybe complex? object?
-
         return bool(super().__contains__(key))
 
     @property
