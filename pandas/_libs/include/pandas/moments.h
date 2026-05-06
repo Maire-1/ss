@@ -25,8 +25,6 @@ typedef struct {
   double m4;
 } Moments;
 
-void moments_merge(Moments *acc, const Moments *src, int max_moment);
-
 /// Compute central moments until `max_moment` using `n` elements from `values`.
 Moments moments_reduce(const double *values, size_t n, bool skipna,
                        const uint8_t *mask, int max_moment);

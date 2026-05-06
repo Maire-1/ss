@@ -152,6 +152,38 @@ Moments merge_batches(batch_type &nobs, batch_type &mean, batch_type &m2,
   return result;
 }
 
+/// https://en.wikipedia.org/wiki/Algorithms_for_calculating_variance#Higher-order_statistics
+inline void moments_merge(Moments &acc, const Moments &src, int max_moment) {
+  if (acc.n == 0) {
+    acc = src;
+    return;
+  }
+  if (src.n == 0) {
+    return;
+  }
+
+  auto n_a = static_cast<double>(acc.n);
+  auto n_b = static_cast<double>(src.n);
+  acc.n += src.n;
+  double delta = src.mean - acc.mean;
+  double delta_n = delta / static_cast<double>(acc.n);
+  double term1 = delta * delta_n * n_a * n_b;
+
+  if (max_moment >= 4) {
+    double m3_term = (n_a * src.m3) - (n_b * acc.m3);
+    double m2_term = (n_a * n_a * src.m2) + (n_b * n_b * acc.m2);
+    double m0_term = (n_a * n_a) - (n_a * n_b) + (n_b * n_b);
+    acc.m4 += src.m4 + delta_n * (4.0 * m3_term +
+                                  delta_n * (6.0 * m2_term + term1 * m0_term));
+  }
+  if (max_moment >= 3) {
+    acc.m3 += src.m3 + delta_n * (3.0 * (n_a * src.m2 - n_b * acc.m2) +
+                                  term1 * (n_a - n_b));
+  }
+  acc.m2 += src.m2 + term1;
+  acc.mean += delta_n * n_b;
+}
+
 } // namespace detail
 
 struct accumulate_moments_simd {
@@ -232,7 +264,7 @@ Moments accumulate_moments_simd::operator()(
       xsimd::common{}, values.subspan(vec_size, tail_size), skipna,
       mask ? std::optional(mask->subspan(vec_size, tail_size)) : std::nullopt,
       max_moment);
-  moments_merge(&moments_acc, &tail, max_moment);
+  detail::moments_merge(moments_acc, tail, max_moment);
   return moments_acc;
 }
 
