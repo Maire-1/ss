@@ -11,6 +11,7 @@ The full license is in the LICENSE file, distributed with this software.
 
 namespace pandas::moments {
 
-MOMENTS_INSTANTIATE(xsimd::avx512cd);
+template Moments accumulate_moments_simd::operator()<xsimd::avx512cd>(
+    xsimd::avx512cd, const double *, std::size_t, int, const uint8_t *, int);
 
 } // namespace pandas::moments
