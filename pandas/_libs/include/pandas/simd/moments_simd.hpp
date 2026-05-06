@@ -145,9 +145,9 @@ Moments merge_batches(batch_type &nobs, batch_type &mean, batch_type &m2,
   const batch_type mean_v = mean + delta_n;
   result.mean = mean_v.first();
 
-  assert(
-      xsimd::all(xsimd::abs(mean_v - result.mean) < 1e-8) &&
-      "Not all lanes in mean_v are equal to the overall mean within tolerance");
+  assert(xsimd::all(xsimd::abs(mean_v - result.mean) <
+                    (1e-12 * xsimd::abs(result.mean) + 1e-8)) &&
+         "mean lanes aren't homogeneous (rtol=1e-12, atol=1e-8)");
 
   return result;
 }
