@@ -37,7 +37,7 @@ moments_libs = []
 foreach arch_name, arch_flags : supported_simd_archs
     moments_libs += static_library(
         'moments_simd_@0@'.format(arch_name),
-        'moments_inst.cpp',
+        'moments_inst_@0@.cpp'.format(arch_name),
         include_directories: [inc_pd],
         dependencies: [xsimd_dep],
         cpp_args: arch_flags + [
