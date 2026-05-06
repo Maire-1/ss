@@ -174,6 +174,12 @@ class TestReductions:
         out = SparseArray(data).mean()
         assert out == 40.0 / 9
 
+        out = SparseArray(data).mean(skipna=True)
+        assert out == 40.0 / 9
+
+        out = SparseArray(data).mean(skipna=False)
+        assert isna(out)
+
     def test_numpy_mean(self):
         data = np.arange(10).astype(float)
         out = np.mean(SparseArray(data))
