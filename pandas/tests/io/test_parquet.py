@@ -14,7 +14,6 @@ from pandas._config import using_string_dtype
 from pandas.compat import is_platform_windows
 from pandas.compat.pyarrow import (
     pa_version_under15p0,
-    pa_version_under17p0,
     pa_version_under18p0,
     pa_version_under19p0,
     pa_version_under20p0,
@@ -818,6 +817,12 @@ class TestParquetPyArrow(Base):
         df = pd.DataFrame({"a": pd.timedelta_range("1 day", periods=3)})
         check_round_trip(df, temp_file, pa)
 
+    def test_timedelta_column_index(self, pa, temp_file):
+        td = pd.timedelta_range("1 day", periods=3)
+        df = pd.DataFrame({"a": [1, 2, 3], "b": [4, 5, 6], "c": [7, 8, 9]})
+        df.columns = td
+        check_round_trip(df, temp_file, pa)
+
     def test_unsupported(self, pa, temp_file):
         # mixed python objects
         df = pd.DataFrame({"a": ["a", 1, 2.0]})
@@ -1136,10 +1141,6 @@ class TestParquetPyArrow(Base):
                     datetime.datetime(2011, 1, 1, 0, 0),
                     datetime.datetime(2011, 1, 1, 1, 1),
                 ],
-                marks=pytest.mark.xfail(
-                    pa_version_under17p0,
-                    reason="pa.pandas_compat passes 'datetime64' to .astype",
-                ),
             ),
         ],
     )
