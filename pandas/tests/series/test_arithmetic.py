@@ -1115,3 +1115,36 @@ def test_comparison_mismatched_datetime_units(index):
     result2 = ser2 < ser
     expected2 = Series([False, False, False], index=ser2.index)
     tm.assert_series_equal(result2, expected2)
+
+
+def test_alignment_on_arithmetic_with_nonaligned_multiindex_deprecated(
+    all_arithmetic_operators,
+):
+    # GH#25891
+    index1 = pd.MultiIndex.from_product([[], []], names=["T", "N"])
+    s1 = Series(index=index1)
+    s1["T.1A", "N.0"] = 0.5
+    s1["T.1B", "N.0"] = 0.5
+    op = tm.get_op_from_name(all_arithmetic_operators)
+
+    index2 = pd.MultiIndex.from_product([[], []], names=["N", "M"])
+    s2 = Series(index=index2)
+    s2["N.0", "M.0"] = 0.5
+
+    expected = Series(
+        [0.25, 0.25],
+        index=pd.MultiIndex.from_tuples(
+            [("T.1A", "N.0", "M.0"), ("T.1B", "N.0", "M.0")],
+            names=["T", "N", "M"],
+        ),
+    )
+    msg = (
+        "The silent alignment on arithmetic operations between "
+        "'Series' with non-aligned MultiIndexes"
+    )
+    with tm.assert_produces_warning(Pandas4Warning, match=msg):
+        result = s1 * s2
+    tm.assert_series_equal(result, expected)
+
+    with tm.assert_produces_warning(Pandas4Warning, match=msg):
+        op(s1, s2)
