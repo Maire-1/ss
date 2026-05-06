@@ -859,6 +859,9 @@ class NDFrameApply(Apply):
         functions, functions that aren't valid DataFrame methods, or
         functions that don't return a reduction result).
         """
+        if not isinstance(self, FrameApply):
+            return None
+
         func = cast("list[AggFuncTypeBase]", self.func)
 
         if not all(isinstance(f, str) for f in func):

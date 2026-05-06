@@ -7230,6 +7230,8 @@ def _warn_about_deprecated_aliases(name: str, is_period: bool) -> str:
 
 def _validate_to_offset_alias(alias: str, is_period: bool) -> None:
     if not is_period:
+        if alias in deprec_to_valid_alias:
+            raise_invalid_freq(freq=alias)
         if alias.upper() in c_OFFSET_RENAMED_FREQSTR:
             raise ValueError(
                 f"\'{alias}\' is no longer supported for offsets. Please "
