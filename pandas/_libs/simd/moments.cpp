@@ -9,12 +9,18 @@ The full license is in the LICENSE file, distributed with this software.
 
 #include "pandas/moments.h"
 #include "pandas/simd/moments_simd.hpp"
+#include <optional>
+#include <span>
 
 Moments moments_reduce(const double *values, size_t n, bool skipna,
                        const uint8_t *mask, int max_moment) {
   auto moments_dispatch = xsimd::dispatch<pandas::moments::arch_list>(
       pandas::moments::accumulate_moments_simd{});
-  return moments_dispatch(values, n, skipna, mask, max_moment);
+  std::span<const double> values_span(values, n);
+  std::optional<std::span<const uint8_t>> mask_span{};
+  if (mask != nullptr)
+    mask_span = std::span(mask, n);
+  return moments_dispatch(values_span, skipna, mask_span, max_moment);
 }
 
 /// https://en.wikipedia.org/wiki/Algorithms_for_calculating_variance#Higher-order_statistics

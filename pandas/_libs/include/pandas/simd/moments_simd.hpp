@@ -14,6 +14,8 @@ The full license is in the LICENSE file, distributed with this software.
 #include "xsimd/xsimd.hpp"
 #include <cassert>
 #include <cmath>
+#include <optional>
+#include <span>
 
 namespace pandas::moments {
 
@@ -43,9 +45,9 @@ static inline void moments_add_valuem(Moments &moments, double val,
   moments.mean += delta_n;
 }
 
-template <std::size_t step> uint64_t get_mask_bits(const uint8_t *mask) {
+inline uint64_t get_mask_bits(std::span<const uint8_t> mask) {
   uint64_t mask_bits = 0;
-  for (std::size_t j = 0; j < step; j++) {
+  for (std::size_t j = 0; j < mask.size(); j++) {
     if (mask[j] != 0) {
       mask_bits |= (1ULL << j);
     }
@@ -100,7 +102,7 @@ void update_moments_batch(batch_type &mean, batch_type &m2, batch_type &m3,
 template <class batch_type, std::size_t step>
 Moments merge_batches(batch_type &nobs, batch_type &mean, batch_type &m2,
                       batch_type &m3, batch_type &m4, int max_moment) {
-  Moments result = {0, 0.0, 0.0, 0.0, 0.0};
+  Moments result{};
   double n = xsimd::reduce_add(nobs);
   assert(n >= 0);
   result.n = static_cast<std::uint64_t>(n);
@@ -154,32 +156,32 @@ Moments merge_batches(batch_type &nobs, batch_type &mean, batch_type &m2,
 
 struct accumulate_moments_simd {
   template <class Arch>
-  Moments operator()(Arch, const double *values, std::size_t n, int skipna,
-                     const uint8_t *mask, int max_moment);
+  Moments operator()(Arch, std::span<const double> values, int skipna,
+                     std::optional<std::span<const uint8_t>> mask,
+                     int max_moment) noexcept;
 };
 
 template <>
 inline Moments accumulate_moments_simd::operator()<xsimd::common>(
-    xsimd::common, const double *values, std::size_t n, int skipna,
-    const uint8_t *mask, int max_moment) {
-  Moments m = {0, 0.0, 0.0, 0.0, 0.0};
-  for (std::size_t i = 0; i < n; i++) {
+    xsimd::common, std::span<const double> values, int skipna,
+    std::optional<std::span<const uint8_t>> mask, int max_moment) noexcept {
+  Moments m{};
+  for (std::size_t i = 0; i < values.size(); i++) {
     double val = values[i];
-    bool isna_entry = (mask != nullptr) ? mask[i] != 0 : std::isnan(val);
-    if (skipna && isna_entry)
+    bool isna_entry = mask.has_value() ? mask.value()[i] != 0 : std::isnan(val);
+    if (skipna && isna_entry) [[unlikely]]
       continue;
-    if (isna_entry)
-      val = NAN;
+    if (isna_entry) [[unlikely]]
+      return {.n = values.size(), .mean = NAN, .m2 = NAN, .m3 = NAN, .m4 = NAN};
     detail::moments_add_valuem(m, val, max_moment);
   }
   return m;
 }
 
 template <class Arch>
-Moments accumulate_moments_simd::operator()(Arch, const double *values,
-                                            std::size_t n, int skipna,
-                                            const uint8_t *mask,
-                                            int max_moment) {
+Moments accumulate_moments_simd::operator()(
+    Arch, std::span<const double> values, int skipna,
+    std::optional<std::span<const uint8_t>> mask, int max_moment) noexcept {
   using batch_type = xsimd::batch<double, Arch>;
   constexpr std::size_t step = batch_type::size;
 
@@ -189,25 +191,35 @@ Moments accumulate_moments_simd::operator()(Arch, const double *values,
   batch_type m4(0.0);
   batch_type nobs(0.0);
 
-  std::size_t vec_size = n - (n % step);
-  for (std::size_t i = 0; i < vec_size; i += step) {
-    batch_type val = xsimd::load_unaligned<Arch>(values + i);
+  std::size_t n = values.size();
+  std::size_t tail_size = n % step;
+  std::size_t vec_size = n - tail_size;
+  for (std::size_t i = 0; i != vec_size; i += step) {
+    batch_type val = xsimd::load_unaligned<Arch>(&values[i]);
     auto nan_mask = xsimd::isnan(val);
 
-    if (mask) {
-      uint64_t mask_bits = detail::get_mask_bits<step>(mask + i);
+    if (mask.has_value()) {
+      uint64_t mask_bits = detail::get_mask_bits(mask->subspan(i, step));
       auto mmask = xsimd::batch_bool<double, Arch>::from_mask(mask_bits);
       auto nan_value_not_masked = xsimd::bitwise_andnot(nan_mask, mmask);
 
-      if (xsimd::any(nan_value_not_masked)) {
+      if (xsimd::any(nan_value_not_masked)) [[unlikely]] {
         // values contains a NaN entry that won't be skipped.
-        return {static_cast<uint64_t>(n), NAN, NAN, NAN, NAN};
+        return {.n = static_cast<uint64_t>(n),
+                .mean = NAN,
+                .m2 = NAN,
+                .m3 = NAN,
+                .m4 = NAN};
       }
       nan_mask = mmask;
     }
 
-    if (!skipna && xsimd::any(nan_mask)) {
-      return {static_cast<uint64_t>(n), NAN, NAN, NAN, NAN};
+    if (!skipna && xsimd::any(nan_mask)) [[unlikely]] {
+      return {.n = static_cast<uint64_t>(n),
+              .mean = NAN,
+              .m2 = NAN,
+              .m3 = NAN,
+              .m4 = NAN};
     }
 
     detail::update_moments_batch(mean, m2, m3, m4, nobs, val, nan_mask,
@@ -217,27 +229,32 @@ Moments accumulate_moments_simd::operator()(Arch, const double *values,
   Moments moments_acc = detail::merge_batches<batch_type, step>(
       nobs, mean, m2, m3, m4, max_moment);
   Moments tail = accumulate_moments_simd{}(
-      xsimd::common{}, values + vec_size, n - vec_size, skipna,
-      mask ? mask + vec_size : nullptr, max_moment);
+      xsimd::common{}, values.subspan(vec_size, tail_size), skipna,
+      mask ? std::optional(mask->subspan(vec_size, tail_size)) : std::nullopt,
+      max_moment);
   moments_merge(&moments_acc, &tail, max_moment);
   return moments_acc;
 }
 
 #if PANDAS_HAVE_AVX512CD
 extern template Moments accumulate_moments_simd::operator()<xsimd::avx512cd>(
-    xsimd::avx512cd, const double *, std::size_t, int, const uint8_t *, int);
+    xsimd::avx512cd, std::span<const double>, int,
+    std::optional<std::span<const uint8_t>>, int) noexcept;
 #endif
 #if PANDAS_HAVE_AVX2
 extern template Moments accumulate_moments_simd::operator()<xsimd::avx2>(
-    xsimd::avx2, const double *, std::size_t, int, const uint8_t *, int);
+    xsimd::avx2, std::span<const double>, int,
+    std::optional<std::span<const uint8_t>>, int) noexcept;
 #endif
 #if PANDAS_HAVE_SSE2
 extern template Moments accumulate_moments_simd::operator()<xsimd::sse2>(
-    xsimd::sse2, const double *, std::size_t, int, const uint8_t *, int);
+    xsimd::sse2, std::span<const double>, int,
+    std::optional<std::span<const uint8_t>>, int) noexcept;
 #endif
 #if PANDAS_HAVE_NEON
 extern template Moments accumulate_moments_simd::operator()<xsimd::neon64>(
-    xsimd::neon64, const double *, std::size_t, int, const uint8_t *, int);
+    xsimd::neon64, std::span<const double>, int,
+    std::optional<std::span<const uint8_t>>, int) noexcept;
 #endif
 
 using arch_list = xsimd::arch_list<>
