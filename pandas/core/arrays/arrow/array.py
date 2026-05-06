@@ -96,6 +96,7 @@ from pandas.core.nanops import check_below_min_count
 
 from pandas.io._util import _arrow_dtype_mapping
 from pandas.tseries.frequencies import to_offset
+from pandas.tseries.offsets import DateOffset
 
 if HAS_PYARROW:
     import pyarrow as pa
@@ -1152,6 +1153,11 @@ class ArrowExtensionArray(
             return self._evaluate_op_method(other, op, ARROW_LOGICAL_FUNCS)
 
     def _arith_method(self, other, op) -> Self | npt.NDArray[np.object_]:
+        if isinstance(other, DateOffset) and pa.types.is_date(self._pa_array.type):
+            if op is operator.add or op.__name__ == "__add__":
+                return other._add_date_array(self)
+            elif op is operator.sub or op.__name__ == "__sub__":
+                return other._add_date_array(-self)  # or _sub_date_array
         if (
             op in [operator.truediv, roperator.rtruediv]
             and isinstance(other, Path)
