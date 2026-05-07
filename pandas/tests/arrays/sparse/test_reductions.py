@@ -187,6 +187,14 @@ class TestReductions:
         out = arr.mean(skipna=False)
         assert isna(out)
 
+    @pytest.mark.parametrize("skipna", [True, False])
+    def test_mean_raises_for_unsupported_object_dtype_with_na(self, skipna):
+        arr = SparseArray(["a", np.nan], dtype=SparseDtype(object))
+
+        msg = "unsupported operand type"
+        with pytest.raises(TypeError, match=msg):
+            arr.mean(skipna=skipna)
+
     def test_numpy_mean(self):
         data = np.arange(10).astype(float)
         out = np.mean(SparseArray(data))
