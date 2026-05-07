@@ -40,7 +40,10 @@ from pandas._libs.lib import (
     is_datetime_array,
     no_default,
 )
-from pandas._libs.missing import is_matching_na
+from pandas._libs.missing import (
+    NA,
+    is_matching_na,
+)
 from pandas._libs.tslibs import (
     OutOfBoundsDatetime,
     Timestamp,
@@ -6433,13 +6436,13 @@ class Index(IndexOpsMixin, PandasObject):
         --------
         Index.get_indexer : Computes indexer and mask for new index given
             the current index.
-        Index.get_non_unique : Returns indexer and masks for new index given
+        Index.get_indexer_non_unique : Returns indexer and masks for new index given
             the current index.
 
         Examples
         --------
-        >>> idx = pd.Index([np.nan, "var1", np.nan])
-        >>> idx.get_indexer_for([np.nan])
+        >>> idx = pd.Index(["a", "b", "a"])
+        >>> idx.get_indexer_for(["a"])
         array([0, 2])
         """
         if self._index_as_unique:
@@ -7083,6 +7086,24 @@ class Index(IndexOpsMixin, PandasObject):
         ):
             # Fill missing values to ensure consistent missing value representation
             target_index = target_index.fillna(np.nan)
+
+        # GH#65419: Normalize pd.NA/None to np.nan for object-dtype Index matching
+        if (
+            self.dtype == object
+            and target_index.dtype == object
+            and not target_index._is_multi
+            and target_index.hasnans
+        ):
+            # Only normalize if we have pd.NA or None. These are the ones
+            # that cause the mismatch and have non-float types. This specific
+            # check avoids infinite recursion and crashes with non-scalars.
+            values = target_index.values
+            mask = isna(values)
+            if any(v is NA or v is None for v in values[mask]):
+                target_index = target_index.fillna(np.nan)
+                if target_index.dtype != object:
+                    target_index = target_index.astype(object)
+
         return target_index
 
     @final
