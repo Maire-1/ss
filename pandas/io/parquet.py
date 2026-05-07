@@ -38,6 +38,8 @@ from pandas.io.common import (
     is_url,
     stringify_path,
 )
+import inspect
+from fastparquet import write as fp_write
 
 if TYPE_CHECKING:
     from pandas._typing import (
@@ -202,6 +204,20 @@ class PyArrowImpl(BaseImpl):
         self.validate_dataframe(df)
 
         from_pandas_kwargs: dict[str, Any] = {"schema": kwargs.pop("schema", None)}
+        if partition_cols is not None:
+            valid_params = inspect.signature(
+                self.api.parquet.write_to_dataset
+            ).parameters
+        else:
+            valid_params = inspect.signature(self.api.parquet.write_table).parameters
+
+        for key in kwargs:
+            if key not in valid_params:
+                raise TypeError(
+                    f"to_parquet() got an unexpected keyword argument '{key}' "
+                    f"for engine 'pyarrow'"
+                )
+
         if index is not None:
             from_pandas_kwargs["preserve_index"] = index
 
@@ -255,6 +271,15 @@ class PyArrowImpl(BaseImpl):
         to_pandas_kwargs: dict[str, Any] | None = None,
         **kwargs,
     ) -> DataFrame:
+        import pyarrow.parquet as pq
+
+        valid_params = inspect.signature(pq.read_table).parameters
+
+        for key in kwargs:
+            if key not in valid_params:
+                raise TypeError(
+                    f"read_parquet() got an unexpected keyword argument '{key}'"
+                )
         kwargs["use_pandas_metadata"] = True
 
         path_or_handle, handles, filesystem = _get_path_or_handle(
@@ -326,6 +351,15 @@ class FastParquetImpl(BaseImpl):
         if partition_cols is not None:
             kwargs["file_scheme"] = "hive"
 
+        valid_params = inspect.signature(fp_write).parameters
+
+        for key in kwargs:
+            if key not in valid_params:
+                raise TypeError(
+                    f"to_parquet() got an unexpected keyword argument '{key}' "
+                    f"for engine 'fastparquet'"
+                )
+
         if filesystem is not None:
             raise NotImplementedError(
                 "filesystem is not implemented for the fastparquet engine."
@@ -365,6 +399,12 @@ class FastParquetImpl(BaseImpl):
         to_pandas_kwargs: dict | None = None,
         **kwargs,
     ) -> DataFrame:
+        valid_params = inspect.signature(self.api.ParquetFile).parameters
+        for key in kwargs:
+            if key not in valid_params:
+                raise TypeError(
+                    f"read_parquet() got an unexpected keyword argument '{key}'"
+                )
         parquet_kwargs: dict[str, Any] = {}
         dtype_backend = kwargs.pop("dtype_backend", lib.no_default)
         # We are disabling nullable dtypes for fastparquet pending discussion
