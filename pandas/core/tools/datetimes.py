@@ -27,10 +27,13 @@ from pandas._libs.tslibs import (
     Timestamp,
     astype_overflowsafe,
     get_supported_dtype,
+    iNaT,
     is_supported_dtype,
+    period as libperiod,
     timezones as libtimezones,
 )
 from pandas._libs.tslibs.conversion import cast_from_unit_vectorized
+from pandas._libs.tslibs.dtypes import FreqGroup
 from pandas._libs.tslibs.parsing import (
     DateParseError,
     guess_datetime_format,
@@ -1228,17 +1231,93 @@ def _assemble_from_unit_mappings(
             values = values.astype("int64")
         return values
 
-    values = (
-        coerce(arg[unit_rev["year"]]) * 10000
-        + coerce(arg[unit_rev["month"]]) * 100
-        + coerce(arg[unit_rev["day"]])
-    )
-    try:
-        values = to_datetime(values, format="%Y%m%d", errors=errors, utc=utc)
-    except (TypeError, ValueError) as err:
-        raise ValueError(f"cannot assemble the datetimes: {err}") from err
+    # Convert field values to int64 arrays, tracking NaN positions
+    # (NaN arises when errors="coerce" and a value can't be parsed)
+    nan_mask = np.zeros(len(arg), dtype=bool)
 
-    units: list[UnitChoices] = ["h", "m", "s", "ms", "us", "ns"]
+    def _to_int64(vals, default, col_name):
+        arr = np.asarray(vals)
+        if not is_float_dtype(arr.dtype):
+            return arr.astype(np.int64, copy=False)
+        isnan = np.isnan(arr)
+        # Non-integer floats (e.g. month=1.5) are invalid
+        fractional = (~isnan) & (arr != np.floor(arr))
+        if fractional.any() and errors == "raise":
+            raise ValueError(
+                f"cannot assemble the datetimes: column {col_name!r} contains "
+                f"fractional values"
+            )
+        bad = isnan | fractional
+        if bad.any():
+            nan_mask[bad] = True
+            arr = np.where(bad, default, arr)
+        return arr.astype(np.int64)
+
+    field_spec = [
+        ("year", 2000),
+        ("month", 1),
+        ("day", 1),
+        ("h", 0),
+        ("m", 0),
+        ("s", 0),
+    ]
+    field_arrs = []
+    for field, default in field_spec:
+        col_name = unit_rev.get(field)
+        if col_name is not None:
+            arr = _to_int64(coerce(arg[col_name]), default=default, col_name=col_name)
+        else:
+            arr = np.zeros(len(arg), dtype=np.int64)
+        field_arrs.append(arr)
+
+    # Construct datetime64[us] directly from fields, avoiding the
+    # object-dtype round-trip through format="%Y%m%d" string parsing.
+    # Replace NaN-masked entries with valid placeholders to avoid overflow
+    # in the Cython function; it writes iNaT for invalid dates when
+    # validate=True.
+    if nan_mask.any():
+        for idx, (_, default) in enumerate(field_spec):
+            field_arrs[idx] = np.where(nan_mask, default, field_arrs[idx])
+
+    year_arr, month_arr, day_arr, hour_arr, minute_arr, second_arr = field_arrs
+
+    ordinals, first_invalid = libperiod.period_ordinals_from_fields(
+        year_arr,
+        month_arr,
+        day_arr,
+        hour_arr,
+        minute_arr,
+        second_arr,
+        cast("int", FreqGroup.FR_US.value),
+        validate=True,
+    )
+    if first_invalid >= 0 and errors == "raise":
+        bad_val = (
+            f"{year_arr[first_invalid]}{month_arr[first_invalid]:02d}"
+            f"{day_arr[first_invalid]:02d}"
+        )
+        raise ValueError(
+            f'cannot assemble the datetimes: time data "{bad_val}" '
+            f'doesn\'t match format "%Y%m%d".'
+        )
+    # errors="coerce": invalid entries already have iNaT from Cython
+    if nan_mask.any():
+        ordinals[nan_mask] = iNaT
+
+    dt64_values = ordinals.view("M8[us]")
+
+    from pandas import Series
+
+    if utc:
+        dta = DatetimeArray._simple_new(
+            dt64_values, dtype=DatetimeTZDtype(tz="UTC", unit="us")
+        )
+        values = Series(dta, index=arg.index, copy=False)
+    else:
+        values = Series(dt64_values, index=arg.index, copy=False)
+
+    # Add sub-second components as timedeltas
+    units: list[UnitChoices] = ["ms", "us", "ns"]
     for u in units:
         value = unit_rev.get(u)
         if value is not None and value in arg:
