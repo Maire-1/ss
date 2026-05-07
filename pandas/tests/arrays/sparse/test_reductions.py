@@ -180,6 +180,13 @@ class TestReductions:
         out = SparseArray(data).mean(skipna=False)
         assert isna(out)
 
+        arr = SparseArray([1.0, np.nan, 3.0], fill_value=np.nan)
+        out = arr.mean(skipna=True)
+        assert out == 2.0
+
+        out = arr.mean(skipna=False)
+        assert isna(out)
+
     def test_numpy_mean(self):
         data = np.arange(10).astype(float)
         out = np.mean(SparseArray(data))
